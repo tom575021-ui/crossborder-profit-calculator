@@ -1,97 +1,96 @@
-from io import BytesIO
-from pathlib import Path
-
 import pandas as pd
 
 from src.calculator import (
-    BATCH_REQUIRED_COLUMNS,
-    calculate_ad_cost,
-    calculate_platform_price_comparison,
+    PLATFORM_PRESETS,
     calculate_single_profit,
-    create_sample_products_template,
-    validate_required_columns,
+    get_preset,
+    horizontal_result_dataframe,
+    presets_dataframe,
+    safe_float,
 )
 
 
-def test_calculate_ad_cost_weekly_allocation():
-    params = {
-        "ad_mode": "按周广告费平摊",
-        "weekly_ad_spend": 700.0,
-        "weekly_orders": 70,
-    }
-    assert calculate_ad_cost(params) == 10.0
+def test_safe_float_handles_common_input_shapes():
+    assert safe_float("1,234.50") == 1234.5
+    assert safe_float("12%") == 12.0
+    assert safe_float("", 7.2) == 7.2
 
 
-def test_calculate_ad_cost_monthly_allocation():
-    params = {
-        "ad_mode": "按月广告费平摊",
-        "monthly_ad_spend": 1200.0,
-        "monthly_orders": 160,
-    }
-    assert calculate_ad_cost(params) == 7.5
+def test_platform_presets_are_broad_enough_for_demo():
+    names = [preset.platform_name for preset in PLATFORM_PRESETS]
+    assert len(names) >= 10
+    assert any("Amazon" in name for name in names)
+    assert any("Shopee" in name for name in names)
+    assert any("自定义" in name for name in names)
 
 
-def test_calculate_single_profit_outputs_main_fields():
+def test_get_preset_falls_back_to_custom():
+    assert get_preset("missing").id == "custom"
+
+
+def test_calculate_single_profit_outputs_required_values():
     result = calculate_single_profit(
         {
-            "purchase_cost": 50.0,
-            "domestic_shipping": 3.0,
-            "packaging_cost": 2.0,
-            "labor_cost": 1.0,
-            "international_shipping": 35.0,
-            "platform_fee_rate_percent": 5.0,
-            "payment_fee_rate_percent": 3.0,
-            "fx_loss_rate_percent": 1.0,
-            "target_profit_rate_percent": 30.0,
-            "pricing_mode": "根据目标利润率反推售价",
-            "quantity": 2,
+            "product_name": "DEMO",
+            "platform_preset_id": "amazon_us_general",
+            "sale_currency": "USD",
+            "cost_currency": "CNY",
+            "sale_price": 29.99,
+            "exchange_rate": 7.2,
+            "purchase_cost": 58,
+            "local_cost": 5,
+            "international_shipping": 26,
+            "duty_tax": 0,
+            "ad_cost": 12,
+            "return_reserve": 0,
+            "other_cost": 3,
         }
     )
-    assert result["suggested_price"] > 0
-    assert "unit_profit" in result
-    assert "profit_margin" in result
+    assert result["total_cost"] > 0
+    assert result["profit"] > 0
+    assert result["margin"] > 0
 
 
-def test_calculate_platform_price_comparison_outputs_rows():
-    comparison = calculate_platform_price_comparison(
-        {"target_profit_rate_percent": 30.0},
-        [
-            {
-                "platform_name": "Shopify",
-                "platform_fee_rate": 2.0,
-                "payment_fee_rate": 3.0,
-                "fixed_fee": 0.0,
-                "service_fee": 0.0,
-                "tax_rate": 0.0,
-                "fx_loss_rate": 1.0,
-            }
-        ],
+def test_min_platform_fee_is_applied_before_fixed_fee():
+    result = calculate_single_profit(
+        {
+            "platform_preset_id": "custom",
+            "sale_price": 1.0,
+            "exchange_rate": 7.0,
+            "platform_rate": 1.0,
+            "min_platform_fee": 0.5,
+            "platform_fixed": 0.2,
+        }
     )
-    assert not comparison.empty
-    assert "平台" in comparison.columns
-    assert comparison.loc[0, "平台"] == "Shopify"
+    assert result["platform_fee_sale"] == 0.7
+    assert result["platform_fee_cost"] == 4.9
 
 
-def test_validate_required_columns_identifies_missing_columns():
-    df = pd.DataFrame({"sku": ["A001"]})
-    missing = validate_required_columns(df, ["sku", "product_name"])
-    assert missing == ["product_name"]
+def test_same_currency_uses_rate_one():
+    result = calculate_single_profit(
+        {
+            "sale_currency": "CNY",
+            "cost_currency": "CNY",
+            "sale_price": 100,
+            "exchange_rate": 9.9,
+        }
+    )
+    assert result["exchange_rate"] == 1.0
+    assert result["revenue_cost"] == 100
 
 
-def test_create_sample_products_template_returns_bytesio():
-    output = create_sample_products_template()
-    assert isinstance(output, BytesIO)
-    assert output.getbuffer().nbytes > 0
+def test_horizontal_result_dataframe_contains_main_columns():
+    result = calculate_single_profit({"sale_price": 100, "exchange_rate": 7.0})
+    df = horizontal_result_dataframe(result)
+    assert isinstance(df, pd.DataFrame)
+    assert "单个商品总成本" in df.columns
+    assert "单个商品总利润" in df.columns
+    assert "售价" in df.columns
+    assert "利润率" in df.columns
 
 
-def test_src_calculator_importable_and_required_columns_available():
-    assert "sku" in BATCH_REQUIRED_COLUMNS
-    assert "exchange_rate" in BATCH_REQUIRED_COLUMNS
-
-
-def test_app_uses_separate_streamlit_number_input_helpers():
-    app_text = Path("app.py").read_text(encoding="utf-8")
-    assert "def float_input" in app_text
-    assert "def int_input" in app_text
-    assert 'format="%.2f"' in app_text
-    assert 'format="%d"' in app_text
+def test_presets_dataframe_has_editable_fee_columns():
+    df = presets_dataframe()
+    assert "平台抽成 %" in df.columns
+    assert "支付手续费 %" in df.columns
+    assert "说明" in df.columns
